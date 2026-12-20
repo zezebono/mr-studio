@@ -36,6 +36,8 @@ class SongMeta(BaseModel):
     recognized_title: Optional[str] = None
     recognized_artist: Optional[str] = None
     recognized_album: Optional[str] = None
+    owner_id: Optional[str] = None
+    owner_name: Optional[str] = None
     cached_pitches: list[int] = Field(default_factory=list)
     created_at: str
 

@@ -18,6 +18,7 @@ import requests
 import soundfile as sf
 import soxr
 
+from . import cloud_storage
 from .config import MODELS_DIR
 from .lyrics_providers import (
     get_lrclib_exact,
@@ -855,10 +856,20 @@ def _find_best_lyrics_for_variants(
 
 def load_lyrics(song_id: str, fallback_offset: float = 0.0) -> LyricsPayload:
     lp = lyrics_path(song_id)
-    if not lp.exists():
-        return LyricsPayload(offset=fallback_offset)
+    data = None
+    if cloud_storage.is_r2_enabled():
+        data = cloud_storage.get_json(f"library/{song_id}/lyrics.json")
+        if isinstance(data, dict):
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if data is None:
+        if not lp.exists():
+            return LyricsPayload(offset=fallback_offset)
+        try:
+            data = json.loads(lp.read_text(encoding="utf-8"))
+        except Exception:
+            return LyricsPayload(offset=fallback_offset)
     try:
-        data = json.loads(lp.read_text(encoding="utf-8"))
         payload = LyricsPayload(**data)
         # Auto-enrich older saved Japanese/Chinese lyrics that lacked pronunciation readings
         if payload.lines and payload.language == "unknown":
@@ -994,8 +1005,25 @@ def align_lyrics_to_vocals(song_id: str) -> LyricsPayload:
     Force-align existing lyrics text directly against this recording's isolated `vocals_raw.flac`
     using stable-ts + faster-whisper, producing exact word/syllable karaoke timestamps that match
     the actual singing tempo, held notes, breaths, live edits, and intro length!
+    In Cloud Mode (MODAL_WORKER_URL set), dispatches alignment to Modal Serverless GPU.
     """
+    modal_url = os.environ.get("MODAL_WORKER_URL", "").strip().rstrip("/")
+    if modal_url and cloud_storage.is_r2_enabled():
+        import httpx
+
+        secret = os.environ.get("WORKER_SECRET", "").strip()
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.post(
+                f"{modal_url}/align-lyrics",
+                json={"song_id": song_id, "worker_secret": secret},
+                headers={"X-Worker-Secret": secret} if secret else {},
+            )
+            resp.raise_for_status()
+        return load_lyrics(song_id)
+
     voc_path = song_dir(song_id) / "vocals_raw.flac"
+    if cloud_storage.is_r2_enabled():
+        cloud_storage.ensure_local(f"library/{song_id}/vocals_raw.flac", voc_path)
     if not voc_path.exists():
         raise FileNotFoundError("분리된 보컬 파일(vocals_raw.flac)이 없습니다.")
 
@@ -1116,6 +1144,8 @@ def align_lyrics_to_vocals(song_id: str) -> LyricsPayload:
     tmp = lp.with_suffix(".json.tmp")
     tmp.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
     tmp.replace(lp)
+    if cloud_storage.is_r2_enabled():
+        cloud_storage.put_json(f"library/{song_id}/lyrics.json", payload.model_dump())
 
     update_song(
         song_id,
@@ -1171,6 +1201,8 @@ def save_lyrics(
     tmp = lp.with_suffix(".json.tmp")
     tmp.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
     tmp.replace(lp)
+    if cloud_storage.is_r2_enabled():
+        cloud_storage.put_json(f"library/{song_id}/lyrics.json", payload.model_dump())
 
     meta_updates = {
         "has_lyrics": bool(lines),
@@ -1193,6 +1225,8 @@ def update_lyrics_offset(song_id: str, offset: float) -> LyricsPayload:
         tmp = lp.with_suffix(".json.tmp")
         tmp.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
         tmp.replace(lp)
+    if cloud_storage.is_r2_enabled():
+        cloud_storage.put_json(f"library/{song_id}/lyrics.json", payload.model_dump())
     update_song(song_id, lyrics_offset=payload.offset)
     return payload
 

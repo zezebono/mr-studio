@@ -33,8 +33,9 @@
 - **기기별 독립 프로파일**: 맥미니 책상, 아이폰, 맥북 등 접속 기기마다 방 하울링 프로파일과 마이크 설정이 독립 저장 (아이폰 전용 기본 세팅 자동 적용)
 - **5초 원음/출력음 듀얼 탭 음질 진단** 도구 내장
 
-### 5. 📱 멀티 디바이스 & 외부 접속 (PWA)
-- 집 Wi-Fi는 물론 **Cloudflare Quick Tunnel + PIN 비밀번호 잠금**(`./run-remote.sh`)으로 외부 5G/LTE에서도 아이폰 · 안드로이드 · 윈도우 · 맥 브라우저로 바로 접속 가능
+### 5. 📱 멀티 디바이스 · 외부 접속 · 클라우드 친구 공유 (PWA)
+- **로컬 개인 모드**: 집 Wi-Fi는 물론 **Cloudflare Quick Tunnel + PIN 비밀번호 잠금**(`./run-remote.sh`)으로 외부 5G/LTE에서도 아이폰 · 안드로이드 · 윈도우 · 맥 브라우저로 바로 접속 가능
+- **클라우드 웹서비스 모드**: **Render / Google Cloud Run + Modal Serverless GPU + Cloudflare R2** 조합으로 친구들과 24시간 공유 가능 (초대코드 회원가입, `전체 / 내 보관함` 필터, 본인/관리자 삭제 권한, 사용자별 기기 방 하울링 프로파일 지원 — 상세 가이드: [cloud/DEPLOY.md](cloud/DEPLOY.md))
 - **macOS 바탕화면 앱 생성기**(`./install-desktop-app.sh`) 제공
 
 ---
@@ -82,25 +83,38 @@ uv sync
 ./install-desktop-app.sh
 ```
 
+### 5. 친구들과 함께 쓰는 클라우드 웹서비스 배포 (선택)
+내 PC를 켜두지 않고 친구들에게 URL과 초대코드만 공유해 24시간 사용할 수 있습니다.
+- **최저비용 하이브리드 구성**: Cloudflare R2 (무료 10GB · 트래픽 \$0) + Modal Serverless GPU (월 \$30 무료 크레딧) + Render / Google Cloud Run
+- 자세한 단계별 배포 방법은 **[cloud/DEPLOY.md](cloud/DEPLOY.md)** 를 참고하세요.
+
 ---
 
 ## 📁 프로젝트 구조 (Project Structure)
 
 ```text
 ├── backend/
-│   ├── main.py              # FastAPI 서버, PIN 인증, REST API, 기기별 AFS 프로파일/진단 API
+│   ├── main.py              # FastAPI 서버, 듀얼 인증(PIN/초대코드 계정), REST API, 기기별 AFS 프로파일
+│   ├── auth.py              # 3모드 인증(로컬/PIN/초대코드 계정), scrypt 해싱, HMAC 세션 쿠키
+│   ├── cloud_storage.py     # Cloudflare R2(S3 호환) 스토리지 & 스트리밍 URL 어댑터
 │   ├── config.py            # 모델·피치 엔진·경로 설정
 │   ├── models.py            # Pydantic 스키마
-│   ├── storage.py           # 곡 라이브러리 원자적 JSON 스토리지
-│   ├── audio_engine.py      # yt-dlp 추출, 4-Stem 분리, 드럼 보존 피치 변환, De-Ducking
+│   ├── storage.py           # 곡 라이브러리 원자적 JSON + R2 동기화 스토리지
+│   ├── audio_engine.py      # yt-dlp 추출, 4-Stem 분리, 드럼 보존 피치 변환, Modal GPU 디스패치
 │   ├── lyrics_providers.py  # 5개 가사 DB 병렬 검색 (한·일·중·영) + 웹 폴백
 │   └── lyrics_engine.py     # Shazam 오디오 인식, 발음 변환, stable-ts AI 보컬 정렬
 ├── frontend/
-│   ├── index.html           # 미니멀 스튜디오 PWA UI
+│   ├── index.html           # 미니멀 스튜디오 PWA UI (로그인/초대코드 가입 · 전체/내 보관함)
 │   ├── styles.css           # 다크 글래스모피즘 + 반응형 레이아웃
 │   ├── app.js               # 듀얼 트랙 Web Audio 플레이어, AudioWorklet 마이크 DSP & AFS
 │   ├── manifest.json        # PWA 매니페스트
 │   └── icon.svg             # 앱 아이콘
+├── cloud/
+│   ├── modal_worker.py      # Modal Serverless GPU 워커 (AI 분리 + AI 보컬 싱크)
+│   └── DEPLOY.md            # Cloudflare R2 + Modal + Render/Cloud Run 배포 가이드
+├── Dockerfile               # 경량 CPU 웹 서버 컨테이너 (Render / Cloud Run 겸용)
+├── render.yaml              # Render 원클릭 Blueprint 설정
+├── requirements-web.txt     # 경량 웹 서버 전용 의존성
 ├── run.sh                   # 로컬 실행 스크립트
 ├── run-remote.sh            # 외부 HTTPS(Cloudflare Tunnel + PIN + caffeinate) 실행 스크립트
 ├── install-desktop-app.sh   # macOS 바탕화면 .app 런처 생성기

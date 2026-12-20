@@ -2333,3 +2333,101 @@ body {
     height: 46px;
   }
 }
+
+/* =========================================================
+   Cloud Friends Auth & Library Scope Tabs
+   ========================================================= */
+
+.library-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scope-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+  white-space: nowrap;
+}
+
+.scope-tab:hover {
+  color: var(--text);
+}
+
+.scope-tab.active {
+  background: rgba(124, 92, 255, 0.28);
+  color: #fff;
+}
+
+.song-owner-tag {
+  color: rgba(167, 139, 250, 0.85);
+  font-weight: 500;
+}
+
+.auth-card {
+  max-width: 390px;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+  background: rgba(9, 11, 18, 0.75);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.auth-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.auth-tab.active {
+  background: linear-gradient(135deg, rgba(124, 92, 255, 0.38), rgba(34, 211, 238, 0.22));
+  color: #fff;
+}
+
+.auth-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-input {
+  width: 100%;
+  background: rgba(9, 11, 18, 0.85);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  padding: 11px 14px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.92rem;
+}
+
+.auth-input:focus {
+  outline: none;
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.2);
+}

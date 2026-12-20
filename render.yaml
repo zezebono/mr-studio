@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: mr-studio
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/auth/status
+    envVars:
+      # --- Friends Auth (Invite-Code Account Mode) ---
+      - key: INVITE_CODE
+        sync: false
+      - key: ADMIN_INVITE_CODE
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+
+      # --- Cloudflare R2 Storage ---
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+
+      # --- Modal Serverless GPU Worker ---
+      - key: MODAL_WORKER_URL
+        sync: false
+      - key: WORKER_SECRET
+        sync: false
+      - key: PUBLIC_API_BASE_URL
+        sync: false

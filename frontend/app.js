@@ -54,6 +54,9 @@ const DEFAULT_MIC_FX = CLIENT_DEVICE.isMobile
 
 const state = {
   system: null,
+  authMode: "none",
+  user: null,
+  libraryScope: "all",
   songs: [],
   activeSongId: null,
   currentPitch: 0,
@@ -157,6 +160,7 @@ const QUICK_PITCHES = [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6];
 const $ = (id) => document.getElementById(id);
 const els = {
   deviceBadge: $("deviceBadge"),
+  userBadge: $("userBadge"),
   logoutBtn: $("logoutBtn"),
   networkBtn: $("networkBtn"),
   networkModal: $("networkModal"),
@@ -168,6 +172,19 @@ const els = {
   pinInput: $("pinInput"),
   pinErrorText: $("pinErrorText"),
   pinSubmitBtn: $("pinSubmitBtn"),
+  authAccountCard: $("authAccountCard"),
+  accountLoginForm: $("accountLoginForm"),
+  loginUsername: $("loginUsername"),
+  loginPassword: $("loginPassword"),
+  loginErrorText: $("loginErrorText"),
+  loginSubmitBtn: $("loginSubmitBtn"),
+  accountRegisterForm: $("accountRegisterForm"),
+  regInviteCode: $("regInviteCode"),
+  regUsername: $("regUsername"),
+  regDisplayName: $("regDisplayName"),
+  regPassword: $("regPassword"),
+  regErrorText: $("regErrorText"),
+  registerSubmitBtn: $("registerSubmitBtn"),
   modelSelect: $("modelSelect"),
   urlForm: $("urlForm"),
   urlInput: $("urlInput"),
@@ -175,6 +192,7 @@ const els = {
   dropZone: $("dropZone"),
   fileInput: $("fileInput"),
   songCount: $("songCount"),
+  libraryScopeTabs: $("libraryScopeTabs"),
   songList: $("songList"),
   playerEmpty: $("playerEmpty"),
   playerActive: $("playerActive"),
@@ -2925,19 +2943,44 @@ function renderPitchControls() {
   }
 }
 
+function canDeleteSong(song) {
+  if (state.authMode !== "accounts") return true;
+  if (!state.user) return false;
+  if (state.user.role === "admin") return true;
+  return Boolean(song.owner_id && song.owner_id === state.user.id);
+}
+
 function renderSongList() {
-  els.songCount.textContent = String(state.songs.length);
-  if (!state.songs.length) {
-    els.songList.innerHTML = `
-      <div class="empty-state">
-        <p>아직 추가된 곡이 없습니다.</p>
-        <span>위에서 URL을 넣거나 음원 파일을 올려 첫 리얼 MR을 만들어 보세요.</span>
-      </div>`;
+  const showScope = state.authMode === "accounts" && Boolean(state.user);
+  els.libraryScopeTabs.classList.toggle("hidden", !showScope);
+
+  const visibleSongs =
+    showScope && state.libraryScope === "mine"
+      ? state.songs.filter((s) => s.owner_id === state.user.id)
+      : state.songs;
+
+  els.songCount.textContent =
+    showScope && state.libraryScope === "mine"
+      ? `${visibleSongs.length}/${state.songs.length}`
+      : String(visibleSongs.length);
+
+  if (!visibleSongs.length) {
+    const emptyMsg =
+      showScope && state.libraryScope === "mine"
+        ? `<div class="empty-state">
+             <p>내가 추가한 곡이 아직 없습니다.</p>
+             <span>위에서 곡을 추가하거나 '전체' 탭에서 친구들의 MR을 불러보세요.</span>
+           </div>`
+        : `<div class="empty-state">
+             <p>아직 추가된 곡이 없습니다.</p>
+             <span>위에서 URL을 넣거나 음원 파일을 올려 첫 리얼 MR을 만들어 보세요.</span>
+           </div>`;
+    els.songList.innerHTML = emptyMsg;
     return;
   }
 
   els.songList.innerHTML = "";
-  for (const song of state.songs) {
+  for (const song of visibleSongs) {
     const item = document.createElement("div");
     item.className = `song-item${song.id === state.activeSongId ? " active" : ""}`;
 
@@ -2964,6 +3007,12 @@ function renderSongList() {
     sub.className = "song-sub";
     const dur = song.duration > 0 ? ` · ${formatTime(song.duration)}` : "";
     sub.textContent = `${disp.artist}${dur}`;
+    if (showScope && song.owner_name) {
+      const ownerSpan = document.createElement("span");
+      ownerSpan.className = "song-owner-tag";
+      ownerSpan.textContent = ` · ${song.owner_name}`;
+      sub.appendChild(ownerSpan);
+    }
 
     info.appendChild(title);
     info.appendChild(sub);
@@ -2999,17 +3048,19 @@ function renderSongList() {
       right.appendChild(keyTag);
     }
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "del-btn";
-    delBtn.title = "곡 삭제";
-    delBtn.textContent = "✕";
-    delBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (!confirm(`'${song.title}'을(를) 보관함에서 삭제할까요?`)) return;
-      await deleteSong(song.id);
-    });
-    right.appendChild(delBtn);
+    if (canDeleteSong(song)) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "del-btn";
+      delBtn.title = "곡 삭제";
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(`'${disp.title}'을(를) 보관함에서 삭제할까요?`)) return;
+        await deleteSong(song.id);
+      });
+      right.appendChild(delBtn);
+    }
 
     item.appendChild(thumb);
     item.appendChild(info);
@@ -3027,20 +3078,32 @@ async function loadSystemInfo() {
     const res = await fetch("/api/system");
     if (!res.ok) return;
     state.system = await res.json();
-    els.deviceBadge.textContent = state.system.mps_available
-      ? "⚡ Apple M4 MPS"
-      : "💻 Local Engine";
-    els.deviceBadge.className = state.system.mps_available ? "pill pill-cyan" : "pill pill-muted";
+    if (state.system.cloud_mode) {
+      els.deviceBadge.textContent = "☁️ Cloud GPU";
+      els.deviceBadge.className = "pill pill-accent";
+    } else if (state.system.mps_available) {
+      els.deviceBadge.textContent = "⚡ Apple M4 MPS";
+      els.deviceBadge.className = "pill pill-cyan";
+    } else {
+      els.deviceBadge.textContent = "💻 Local Engine";
+      els.deviceBadge.className = "pill pill-muted";
+    }
     renderNetworkModalUrls();
   } catch (_) {}
 }
 
 function renderNetworkModalUrls() {
-  if (!state.system?.network?.urls) return;
-  const pubUrl = state.system.network.public_url;
+  const urls = [];
+  const pubUrl = state.system?.network?.public_url;
+  if (state.system?.cloud_mode) {
+    urls.push(window.location.origin);
+  } else if (state.system?.network?.urls) {
+    urls.push(...state.system.network.urls);
+  }
+  if (!urls.length) return;
   els.networkUrlList.innerHTML = "";
-  for (const url of state.system.network.urls) {
-    const isPub = Boolean(pubUrl && url === pubUrl);
+  for (const url of urls) {
+    const isPub = Boolean((pubUrl && url === pubUrl) || state.system?.cloud_mode);
     const row = document.createElement("div");
     row.className = `url-item${isPub ? " public-url" : ""}`;
 
@@ -3049,7 +3112,9 @@ function renderNetworkModalUrls() {
     if (isPub) {
       const tag = document.createElement("span");
       tag.className = "url-tag";
-      tag.textContent = "🌐 외부 접속 (5G/LTE · 어디서나 HTTPS)";
+      tag.textContent = state.system?.cloud_mode
+        ? "🌐 친구 공유 주소 (HTTPS · 어디서나 접속)"
+        : "🌐 외부 접속 (5G/LTE · 어디서나 HTTPS)";
       meta.appendChild(tag);
     }
     const code = document.createElement("code");
@@ -3074,15 +3139,56 @@ function renderNetworkModalUrls() {
   }
 }
 
+function setAuthOverlayTab(tab) {
+  document.querySelectorAll(".auth-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.authTab === tab);
+  });
+  els.accountLoginForm.classList.toggle("hidden", tab !== "login");
+  els.accountRegisterForm.classList.toggle("hidden", tab !== "register");
+  els.loginErrorText.classList.add("hidden");
+  els.regErrorText.classList.add("hidden");
+  if (tab === "login") els.loginUsername.focus();
+  else els.regInviteCode.focus();
+}
+
+function showAuthOverlay() {
+  const isAccounts = state.authMode === "accounts";
+  els.pinLockForm.classList.toggle("hidden", isAccounts);
+  els.authAccountCard.classList.toggle("hidden", !isAccounts);
+  els.pinLockOverlay.classList.remove("hidden");
+  if (isAccounts) {
+    setAuthOverlayTab("login");
+  } else {
+    els.pinInput.focus();
+  }
+}
+
+function updateAuthUI() {
+  const isAccounts = state.authMode === "accounts";
+  const authRequired = state.authMode !== "none";
+  els.logoutBtn.classList.toggle("hidden", !authRequired);
+  els.logoutBtn.textContent = isAccounts ? "로그아웃" : "🔒 잠금";
+  els.logoutBtn.title = isAccounts ? "로그아웃" : "세션 잠그기";
+
+  if (isAccounts && state.user) {
+    const badgePrefix = state.user.role === "admin" ? "👑 " : "👤 ";
+    els.userBadge.textContent = `${badgePrefix}${state.user.display_name || state.user.username}`;
+    els.userBadge.classList.remove("hidden");
+  } else {
+    els.userBadge.classList.add("hidden");
+  }
+}
+
 async function checkAuthGate() {
   try {
     const res = await fetch("/api/auth/status");
     if (!res.ok) return true;
     const data = await res.json();
-    els.logoutBtn.classList.toggle("hidden", !data.auth_required);
+    state.authMode = data.mode || (data.auth_required ? "pin" : "none");
+    state.user = data.user || null;
+    updateAuthUI();
     if (data.auth_required && !data.authenticated) {
-      els.pinLockOverlay.classList.remove("hidden");
-      els.pinInput.focus();
+      showAuthOverlay();
       return false;
     }
     els.pinLockOverlay.classList.add("hidden");
@@ -3110,11 +3216,72 @@ async function submitPinLogin(pin) {
     }
     els.pinInput.value = "";
     els.pinLockOverlay.classList.add("hidden");
-    els.logoutBtn.classList.remove("hidden");
+    updateAuthUI();
     await Promise.all([loadSystemInfo(), fetchSongs(), loadSavedAfsProfile()]);
     showToast("🔓 인증 완료! MR Studio에 오신 걸 환영합니다.");
   } finally {
     els.pinSubmitBtn.disabled = false;
+  }
+}
+
+async function submitAccountLogin() {
+  const username = els.loginUsername.value.trim();
+  const password = els.loginPassword.value;
+  if (!username || !password) return;
+  els.loginSubmitBtn.disabled = true;
+  els.loginErrorText.classList.add("hidden");
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      els.loginErrorText.textContent = data.detail || "아이디 또는 비밀번호가 일치하지 않습니다.";
+      els.loginErrorText.classList.remove("hidden");
+      return;
+    }
+    state.user = data.user || null;
+    els.loginPassword.value = "";
+    els.pinLockOverlay.classList.add("hidden");
+    updateAuthUI();
+    await Promise.all([loadSystemInfo(), fetchSongs(), loadSavedAfsProfile()]);
+    showToast(`🎤 환영합니다, ${state.user?.display_name || username}님!`);
+  } finally {
+    els.loginSubmitBtn.disabled = false;
+  }
+}
+
+async function submitAccountRegister() {
+  const invite_code = els.regInviteCode.value.trim();
+  const username = els.regUsername.value.trim();
+  const display_name = els.regDisplayName.value.trim() || username;
+  const password = els.regPassword.value;
+  if (!invite_code || !username || !password) return;
+
+  els.registerSubmitBtn.disabled = true;
+  els.regErrorText.classList.add("hidden");
+  try {
+    const res = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code, username, display_name, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      els.regErrorText.textContent = data.detail || "가입에 실패했습니다.";
+      els.regErrorText.classList.remove("hidden");
+      return;
+    }
+    state.user = data.user || null;
+    els.regPassword.value = "";
+    els.pinLockOverlay.classList.add("hidden");
+    updateAuthUI();
+    await Promise.all([loadSystemInfo(), fetchSongs(), loadSavedAfsProfile()]);
+    showToast(`✨ 가입 완료! 환영합니다, ${state.user?.display_name || display_name}님!`);
+  } finally {
+    els.registerSubmitBtn.disabled = false;
   }
 }
 
@@ -3202,7 +3369,7 @@ async function uploadFile(file) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "파일 업로드 실패");
     }
-    showToast("업로드 완료! M4에서 AI MR 분리를 시작합니다.");
+    showToast("업로드 완료! AI MR 분리를 시작합니다.");
     await fetchSongs();
     ensurePolling();
   } catch (err) {
@@ -3213,7 +3380,10 @@ async function uploadFile(file) {
 async function deleteSong(songId) {
   try {
     const res = await fetch(`/api/songs/${songId}`, { method: "DELETE" });
-    if (!res.ok) throw new Error("삭제 실패");
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "삭제 실패");
+    }
 
     if (state.activeSongId === songId) {
       pausePlayback();
@@ -3589,18 +3759,52 @@ function bindEvents() {
   bindDrawer(els.mixerAdvBtn, els.mixerAdvDrawer);
   bindDrawer(els.micAdvBtn, els.micAdvDrawer);
 
-  // Auth Lock / Logout
+  // Library scope tabs (전체 / 내 보관함)
+  document.querySelectorAll(".scope-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.libraryScope = btn.dataset.scope || "all";
+      document
+        .querySelectorAll(".scope-tab")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      renderSongList();
+    });
+  });
+
+  // Auth Lock / Accounts / Logout
   els.pinLockForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = els.pinInput.value.trim();
     if (val) submitPinLogin(val);
   });
 
+  document.querySelectorAll(".auth-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setAuthOverlayTab(btn.dataset.authTab || "login");
+    });
+  });
+
+  els.accountLoginForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitAccountLogin();
+  });
+
+  els.accountRegisterForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitAccountRegister();
+  });
+
   els.logoutBtn.addEventListener("click", async () => {
     pausePlayback();
+    stopPolling();
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    els.pinLockOverlay.classList.remove("hidden");
-    els.pinInput.focus();
+    state.user = null;
+    state.songs = [];
+    state.activeSongId = null;
+    els.playerActive.classList.add("hidden");
+    els.playerEmpty.classList.remove("hidden");
+    renderSongList();
+    updateAuthUI();
+    showAuthOverlay();
   });
 
   // Network Modal

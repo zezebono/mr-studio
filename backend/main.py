@@ -16,10 +16,11 @@ from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 
+from . import auth, cloud_storage
 from .audio_engine import (
     enqueue_uploaded_song,
     enqueue_url_song,
@@ -29,6 +30,7 @@ from .audio_engine import (
     extract_metadata_and_cover,
     get_audio_duration,
     is_vocals_cached,
+    modal_worker_url,
     schedule_pitch_prewarm,
     upgrade_song_with_drum_split,
 )
@@ -62,6 +64,7 @@ from .models import (
 from .storage import (
     delete_song,
     get_song,
+    invalidate_r2_cache,
     list_songs,
     save_song,
     song_dir,
@@ -143,44 +146,22 @@ def _detect_network_urls(port: int) -> dict:
     }
 
 
-AUTH_COOKIE_NAME = "mr_studio_auth"
+class LoginRequest(BaseModel):
+    pin: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
 
 
-def _configured_pin() -> str:
-    return os.environ.get("KARAOKE_PIN", "").strip()
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    invite_code: str
+    display_name: Optional[str] = None
 
 
-def _auth_secret() -> bytes:
-    sf_path = DATA_DIR / ".auth_secret"
-    if sf_path.exists():
-        val = sf_path.read_text(encoding="utf-8").strip()
-        if val:
-            return val.encode("utf-8")
-    val = secrets.token_hex(32)
-    sf_path.write_text(val, encoding="utf-8")
-    try:
-        os.chmod(sf_path, 0o600)
-    except Exception:
-        pass
-    return val.encode("utf-8")
-
-
-def _expected_auth_token(pin: str) -> str:
-    return hmac.new(_auth_secret(), f"mr_studio:{pin}".encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def _is_authenticated(request: Request) -> bool:
-    pin = _configured_pin()
-    if not pin:
-        return True
-    cookie_val = request.cookies.get(AUTH_COOKIE_NAME, "")
-    if not cookie_val:
-        return False
-    return hmac.compare_digest(cookie_val, _expected_auth_token(pin))
-
-
-class PinLoginRequest(BaseModel):
-    pin: str
+class InternalJobStatusUpdate(BaseModel):
+    song_id: str
+    fields: dict = {}
 
 
 class AfsSlotModel(BaseModel):
@@ -225,19 +206,19 @@ MIC_DIAG_REPORT_PATH = DATA_DIR / "mic_diag_report.json"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Mark any unfinished jobs from a previous crashed run cleanly as error
-    for song in list_songs():
-        if song.status in {"queued", "downloading", "separating", "encoding"}:
-            update_song(
-                song.id,
-                status="error",
-                status_message="이전 서버 종료로 처리가 중단되었습니다.",
-                error_message="곡을 삭제 후 다시 추가해 주세요.",
-            )
+    if not modal_worker_url():
+        for song in list_songs():
+            if song.status in {"queued", "downloading", "separating", "encoding"}:
+                update_song(
+                    song.id,
+                    status="error",
+                    status_message="이전 서버 종료로 처리가 중단되었습니다.",
+                    error_message="곡을 삭제 후 다시 추가해 주세요.",
+                )
     yield
 
 
-app = FastAPI(title="AI Studio Karaoke", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="AI Studio Karaoke", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -248,51 +229,103 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def pin_auth_middleware(request: Request, call_next):
-    path = request.url.path
-    if path.startswith("/api/") and not path.startswith("/api/auth/"):
-        if not _is_authenticated(request):
-            return JSONResponse({"detail": "접속 비밀번호(PIN) 인증이 필요합니다."}, status_code=401)
-    return await call_next(request)
-
-
-@app.get("/api/auth/status")
-async def api_auth_status(request: Request):
-    pin = _configured_pin()
-    return {
-        "auth_required": bool(pin),
-        "authenticated": _is_authenticated(request),
-    }
-
-
-@app.post("/api/auth/login")
-async def api_auth_login(req: PinLoginRequest, request: Request, response: Response):
-    pin = _configured_pin()
-    if not pin:
-        return {"ok": True}
-    if not hmac.compare_digest((req.pin or "").strip(), pin):
-        await asyncio.sleep(0.35)
-        raise HTTPException(status_code=401, detail="비밀번호가 일치하지 않습니다.")
-
+def _set_auth_cookie(response: Response, request: Request, value: str) -> None:
     is_https = (
         request.url.scheme == "https"
         or request.headers.get("x-forwarded-proto", "").lower() == "https"
     )
     response.set_cookie(
-        key=AUTH_COOKIE_NAME,
-        value=_expected_auth_token(pin),
+        key=auth.AUTH_COOKIE_NAME,
+        value=value,
         max_age=30 * 24 * 3600,
         httponly=True,
         samesite="lax",
         secure=is_https,
     )
-    return {"ok": True}
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    cookie_val = request.cookies.get(auth.AUTH_COOKIE_NAME, "")
+    user = auth.get_request_user(cookie_val)
+    request.state.user = user
+
+    if path.startswith("/api/") and not path.startswith("/api/auth/") and not path.startswith("/api/internal/"):
+        if user is None:
+            return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/api/auth/status")
+async def api_auth_status(request: Request):
+    mode = auth.auth_mode()
+    user = getattr(request.state, "user", None)
+    return {
+        "mode": mode,
+        "auth_required": mode != "none",
+        "authenticated": user is not None,
+        "user": user,
+    }
+
+
+@app.post("/api/auth/register")
+async def api_auth_register(req: RegisterRequest, request: Request, response: Response):
+    if auth.auth_mode() != "accounts":
+        raise HTTPException(status_code=400, detail="현재 서버는 계정 가입 모드가 아닙니다.")
+    try:
+        user = await asyncio.to_thread(
+            auth.register_user, req.username, req.password, req.invite_code, req.display_name
+        )
+    except PermissionError as exc:
+        await asyncio.sleep(0.35)
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    token = auth.create_session_token(user)
+    _set_auth_cookie(response, request, token)
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(req: LoginRequest, request: Request, response: Response):
+    mode = auth.auth_mode()
+    if mode == "none":
+        return {"ok": True, "user": auth.get_request_user("")}
+
+    if mode == "pin":
+        pin = auth.configured_pin()
+        if not hmac.compare_digest((req.pin or "").strip(), pin):
+            await asyncio.sleep(0.35)
+            raise HTTPException(status_code=401, detail="비밀번호가 일치하지 않습니다.")
+        token = auth.expected_pin_token(pin)
+        _set_auth_cookie(response, request, token)
+        return {"ok": True, "user": auth.get_request_user(token)}
+
+    user = await asyncio.to_thread(auth.authenticate_user, req.username or "", req.password or "")
+    if not user:
+        await asyncio.sleep(0.35)
+        raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 일치하지 않습니다.")
+    _set_auth_cookie(response, request, auth.create_session_token(user))
+    return {"ok": True, "user": user}
 
 
 @app.post("/api/auth/logout")
 async def api_auth_logout(response: Response):
-    response.delete_cookie(AUTH_COOKIE_NAME)
+    response.delete_cookie(auth.AUTH_COOKIE_NAME)
+    return {"ok": True}
+
+
+@app.post("/api/internal/job-status")
+async def api_internal_job_status(req: InternalJobStatusUpdate, request: Request):
+    expected_secret = os.environ.get("WORKER_SECRET", "").strip()
+    provided = request.headers.get("X-Worker-Secret", "").strip()
+    if not expected_secret or not hmac.compare_digest(provided, expected_secret):
+        raise HTTPException(status_code=403, detail="Unauthorized worker")
+    invalidate_r2_cache()
+    if req.fields:
+        update_song(req.song_id, **req.fields)
     return {"ok": True}
 
 
@@ -306,11 +339,14 @@ async def get_system_info():
     except Exception:
         pass
 
+    is_cloud = bool(modal_worker_url() and cloud_storage.is_r2_enabled())
     port = int(os.environ.get("KARAOKE_PORT", "8000"))
     net = _detect_network_urls(port)
     return {
         "mps_available": mps_available,
-        "device": "Apple Silicon MPS" if mps_available else "CPU",
+        "cloud_mode": is_cloud,
+        "auth_mode": auth.auth_mode(),
+        "device": "Cloud GPU (Modal + R2)" if is_cloud else ("Apple Silicon MPS" if mps_available else "CPU"),
         "models": AVAILABLE_MODELS,
         "pitch_engines": AVAILABLE_PITCH_ENGINES,
         "min_pitch": MIN_PITCH,
@@ -340,6 +376,7 @@ def _clean_filename_title(filename: str) -> str:
 
 @app.post("/api/songs/upload", response_model=SongMeta)
 async def api_upload_song(
+    request: Request,
     file: UploadFile = File(...),
     model_key: str = Form("htdemucs"),
 ):
@@ -371,6 +408,7 @@ async def api_upload_song(
     )
     duration = await asyncio.to_thread(get_audio_duration, orig_path)
 
+    user = getattr(request.state, "user", None) or {}
     song = SongMeta(
         id=song_id,
         title=tag_title or _clean_filename_title(file.filename),
@@ -382,6 +420,8 @@ async def api_upload_song(
         progress=5,
         status_message="AI 분리 대기 중...",
         has_cover=has_cover,
+        owner_id=user.get("id"),
+        owner_name=user.get("display_name") if auth.auth_mode() == "accounts" else None,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
     save_song(song)
@@ -390,13 +430,14 @@ async def api_upload_song(
 
 
 @app.post("/api/songs/import-url", response_model=SongMeta)
-async def api_import_url(req: UrlImportRequest):
+async def api_import_url(req: UrlImportRequest, request: Request):
     url = req.url.strip()
     if not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="올바른 http:// 또는 https:// URL을 입력해 주세요.")
 
     model_key = req.model_key if req.model_key in AVAILABLE_MODELS else "htdemucs"
     song_id = uuid.uuid4().hex[:12]
+    user = getattr(request.state, "user", None) or {}
 
     song = SongMeta(
         id=song_id,
@@ -408,6 +449,8 @@ async def api_import_url(req: UrlImportRequest):
         status="queued",
         progress=5,
         status_message="다운로드 대기 중...",
+        owner_id=user.get("id"),
+        owner_name=user.get("display_name") if auth.auth_mode() == "accounts" else None,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
     save_song(song)
@@ -533,6 +576,13 @@ async def api_get_stem(
         target = await asyncio.to_thread(ensure_pitched_mr, song_id, pitch, engine)
     else:
         target = await asyncio.to_thread(ensure_pitched_vocals, song_id, pitch, engine)
+
+    if cloud_storage.is_r2_enabled():
+        r2_key = f"library/{song_id}/stems/{target.name}"
+        r2_url = cloud_storage.media_url(r2_key, expires_in=3600)
+        if r2_url:
+            return RedirectResponse(url=r2_url, status_code=302)
+
     if not target.exists():
         raise HTTPException(status_code=404, detail="오디오 파일을 찾을 수 없습니다.")
 
@@ -545,6 +595,12 @@ async def api_get_stem(
 
 @app.get("/api/songs/{song_id}/cover")
 async def api_get_cover(song_id: str):
+    if cloud_storage.is_r2_enabled():
+        r2_key = f"library/{song_id}/cover.jpg"
+        if cloud_storage.exists(r2_key):
+            r2_url = cloud_storage.media_url(r2_key, expires_in=86400)
+            if r2_url:
+                return RedirectResponse(url=r2_url, status_code=302)
     cover = song_dir(song_id) / "cover.jpg"
     if not cover.exists():
         raise HTTPException(status_code=404, detail="커버 이미지가 없습니다.")
@@ -556,7 +612,18 @@ async def api_get_cover(song_id: str):
 
 
 @app.delete("/api/songs/{song_id}")
-async def api_delete_song(song_id: str):
+async def api_delete_song(song_id: str, request: Request):
+    song = get_song(song_id)
+    if not song:
+        raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
+    user = getattr(request.state, "user", None) or {}
+    if (
+        auth.auth_mode() == "accounts"
+        and user.get("role") != "admin"
+        and song.owner_id
+        and song.owner_id != user.get("id")
+    ):
+        raise HTTPException(status_code=403, detail="본인이 추가한 곡만 삭제할 수 있습니다.")
     if not delete_song(song_id):
         raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
     return {"deleted": True, "id": song_id}
@@ -632,37 +699,49 @@ def _sanitize_device_key(raw_key: str) -> str:
     return cleaned or "mac-mini-desk"
 
 
+def _scoped_device_key(raw_key: str, request: Request) -> str:
+    base = _sanitize_device_key(raw_key)
+    user = getattr(request.state, "user", None)
+    if auth.auth_mode() == "accounts" and user and user.get("id"):
+        return _sanitize_device_key(f"{user['id']}_{base}")
+    return base
+
+
 def _load_all_afs_profiles() -> dict[str, dict]:
-    if not ROOM_AFS_PROFILE_PATH.exists():
-        return {}
-    try:
-        data = json.loads(ROOM_AFS_PROFILE_PATH.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
-            return data["profiles"]
-        # Seamless migration from legacy flat single-profile format
-        if isinstance(data, dict) and isinstance(data.get("slots"), list):
-            return {
-                "mac-mini-desk": {
-                    "slots": data.get("slots", []),
-                    "device_label": data.get("device_label", ""),
-                    "client_name": "Mac (로컬)",
-                    "updated_at": data.get("updated_at"),
-                }
+    data = None
+    if cloud_storage.is_r2_enabled():
+        data = cloud_storage.get_json("system/room_afs_profile.json")
+    if data is None and ROOM_AFS_PROFILE_PATH.exists():
+        try:
+            data = json.loads(ROOM_AFS_PROFILE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+    if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
+        return data["profiles"]
+    if isinstance(data, dict) and isinstance(data.get("slots"), list):
+        return {
+            "mac-mini-desk": {
+                "slots": data.get("slots", []),
+                "device_label": data.get("device_label", ""),
+                "client_name": "Mac (로컬)",
+                "updated_at": data.get("updated_at"),
             }
-    except Exception:
-        pass
+        }
     return {}
 
 
 def _write_all_afs_profiles(profiles: dict[str, dict]) -> None:
+    payload = {"profiles": profiles}
     tmp = ROOM_AFS_PROFILE_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"profiles": profiles}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(ROOM_AFS_PROFILE_PATH)
+    if cloud_storage.is_r2_enabled():
+        cloud_storage.put_json("system/room_afs_profile.json", payload)
 
 
 @app.get("/api/mic/afs-profile")
-async def api_get_afs_profile(device_key: str = Query("mac-mini-desk")):
-    key = _sanitize_device_key(device_key)
+async def api_get_afs_profile(request: Request, device_key: str = Query("mac-mini-desk")):
+    key = _scoped_device_key(device_key, request)
     profiles = _load_all_afs_profiles()
     prof = profiles.get(key)
     if not prof:
@@ -671,8 +750,8 @@ async def api_get_afs_profile(device_key: str = Query("mac-mini-desk")):
 
 
 @app.put("/api/mic/afs-profile")
-async def api_save_afs_profile(req: AfsProfilePayload, device_key: str = Query("mac-mini-desk")):
-    key = _sanitize_device_key(device_key)
+async def api_save_afs_profile(req: AfsProfilePayload, request: Request, device_key: str = Query("mac-mini-desk")):
+    key = _scoped_device_key(device_key, request)
     profiles = _load_all_afs_profiles()
     entry = {
         "slots": [s.model_dump() for s in req.slots[:6]],
@@ -688,8 +767,8 @@ async def api_save_afs_profile(req: AfsProfilePayload, device_key: str = Query("
 
 
 @app.delete("/api/mic/afs-profile")
-async def api_delete_afs_profile(device_key: str = Query("mac-mini-desk")):
-    key = _sanitize_device_key(device_key)
+async def api_delete_afs_profile(request: Request, device_key: str = Query("mac-mini-desk")):
+    key = _scoped_device_key(device_key, request)
     profiles = _load_all_afs_profiles()
     if key in profiles:
         del profiles[key]

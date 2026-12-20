@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path(os.environ.get("MR_STUDIO_DATA_DIR", str(BASE_DIR / "data")))
 LIBRARY_DIR = DATA_DIR / "library"
-MODELS_DIR = DATA_DIR / "models"
+MODELS_DIR = Path(os.environ.get("MR_STUDIO_MODELS_DIR", str(DATA_DIR / "models")))
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 # Ensure directories exist

@@ -14,6 +14,7 @@ import soundfile as sf
 from mutagen import File as MutagenFile
 from scipy.ndimage import uniform_filter1d
 
+from . import cloud_storage
 from .config import AVAILABLE_MODELS, DEFAULT_PITCH_ENGINE, MODELS_DIR
 from .lyrics_engine import align_lyrics_to_vocals, fetch_and_save_auto_lyrics
 from .storage import get_song, song_dir, stems_dir, update_song
@@ -599,6 +600,30 @@ def _download_url_audio(url: str, target_song_dir: Path) -> tuple[Path, str, str
     return audio_file, title, artist, duration, has_cover
 
 
+def _upload_song_artifacts_to_r2(song_id: str) -> None:
+    """Sync generated raw stems, cover art, and initial M4A tracks to Cloudflare R2."""
+    if not cloud_storage.is_r2_enabled():
+        return
+    sdir = song_dir(song_id)
+    stdir = stems_dir(song_id)
+    uploads: list[tuple[str, Path, str]] = [
+        (f"library/{song_id}/cover.jpg", sdir / "cover.jpg", "image/jpeg"),
+        (f"library/{song_id}/mr_raw.flac", sdir / "mr_raw.flac", "audio/flac"),
+        (f"library/{song_id}/vocals_raw.flac", sdir / "vocals_raw.flac", "audio/flac"),
+        (f"library/{song_id}/drums_raw.flac", sdir / "drums_raw.flac", "audio/flac"),
+        (f"library/{song_id}/harmonic_raw.flac", sdir / "harmonic_raw.flac", "audio/flac"),
+        (f"library/{song_id}/stems/mr_p0.m4a", stdir / "mr_p0.m4a", "audio/mp4"),
+        (f"library/{song_id}/stems/vocals_p0.m4a", stdir / "vocals_p0.m4a", "audio/mp4"),
+    ]
+    existing = [(k, p, ct) for k, p, ct in uploads if p.exists()]
+    if not existing:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(cloud_storage.put_file, k, p, ct) for k, p, ct in existing]
+        for f in futs:
+            f.result()
+
+
 def _finish_initial_encoding(song_id: str, mr_raw: Path, vocals_raw: Path) -> None:
     sdir = stems_dir(song_id)
     sdir.mkdir(parents=True, exist_ok=True)
@@ -610,6 +635,8 @@ def _finish_initial_encoding(song_id: str, mr_raw: Path, vocals_raw: Path) -> No
         f2 = pool.submit(_encode_m4a, vocals_raw, vocals_p0)
         f1.result()
         f2.result()
+
+    _upload_song_artifacts_to_r2(song_id)
 
 
 def _process_uploaded_song(song_id: str, input_audio: Path, model_key: str) -> None:
@@ -672,8 +699,10 @@ def _process_uploaded_song(song_id: str, input_audio: Path, model_key: str) -> N
             status_message="준비 완료",
             cached_pitches=[0],
         )
-        # Pre-warm commonly used keys (-2, -1, -3) in the background for instant switching!
-        schedule_pitch_prewarm(song_id, [-2, -1, -3], DEFAULT_PITCH_ENGINE)
+        # Pre-warm commonly used keys (-2, -1, -3) in the background on local machines;
+        # ephemeral cloud GPU workers skip background threads and let the web server shift on demand (~2s).
+        if os.environ.get("MR_STUDIO_WORKER") != "1":
+            schedule_pitch_prewarm(song_id, [-2, -1, -3], DEFAULT_PITCH_ENGINE)
     except Exception as exc:
         logger.exception("Failed processing uploaded song %s", song_id)
         update_song(
@@ -753,8 +782,8 @@ def _process_url_song(song_id: str, url: str, model_key: str) -> None:
             status_message="준비 완료",
             cached_pitches=[0],
         )
-        # Pre-warm commonly used keys (-2, -1, -3) in the background for instant switching!
-        schedule_pitch_prewarm(song_id, [-2, -1, -3], DEFAULT_PITCH_ENGINE)
+        if os.environ.get("MR_STUDIO_WORKER") != "1":
+            schedule_pitch_prewarm(song_id, [-2, -1, -3], DEFAULT_PITCH_ENGINE)
     except Exception as exc:
         logger.exception("Failed processing URL song %s", song_id)
         update_song(
@@ -765,11 +794,74 @@ def _process_url_song(song_id: str, url: str, model_key: str) -> None:
         )
 
 
+def modal_worker_url() -> str:
+    return os.environ.get("MODAL_WORKER_URL", "").strip().rstrip("/")
+
+
+def _worker_secret() -> str:
+    return os.environ.get("WORKER_SECRET", "").strip()
+
+
+def _public_api_base() -> str:
+    return os.environ.get("PUBLIC_API_BASE_URL", "").strip().rstrip("/")
+
+
+def _dispatch_modal_separate(
+    song_id: str,
+    source_type: str,
+    model_key: str,
+    source_url: Optional[str] = None,
+    orig_r2_key: Optional[str] = None,
+) -> None:
+    """Dispatch heavy GPU separation job to Modal Serverless GPU asynchronously."""
+    import httpx
+
+    worker = modal_worker_url()
+    payload = {
+        "song_id": song_id,
+        "source_type": source_type,
+        "source_url": source_url,
+        "orig_r2_key": orig_r2_key,
+        "model_key": model_key,
+        "callback_url": f"{_public_api_base()}/api/internal/job-status" if _public_api_base() else "",
+        "worker_secret": _worker_secret(),
+    }
+    try:
+        update_song(song_id, status="separating", progress=12, status_message="☁️ Modal GPU 워커 시작 중...")
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(
+                f"{worker}/separate",
+                json=payload,
+                headers={"X-Worker-Secret": _worker_secret()} if _worker_secret() else {},
+            )
+            resp.raise_for_status()
+        logger.info("Dispatched Modal GPU job for %s (%s)", song_id, model_key)
+    except Exception as exc:
+        logger.exception("Modal GPU dispatch failed for %s", song_id)
+        update_song(
+            song_id,
+            status="error",
+            status_message="클라우드 GPU 워커 호출에 실패했습니다.",
+            error_message=str(exc),
+        )
+
+
 def enqueue_uploaded_song(song_id: str, input_audio: Path, model_key: str) -> None:
+    if modal_worker_url() and cloud_storage.is_r2_enabled():
+        orig_key = f"library/{song_id}/{input_audio.name}"
+        cloud_storage.put_file(orig_key, input_audio)
+        cover_path = song_dir(song_id) / "cover.jpg"
+        if cover_path.exists():
+            cloud_storage.put_file(f"library/{song_id}/cover.jpg", cover_path, "image/jpeg")
+        _separation_executor.submit(_dispatch_modal_separate, song_id, "upload", model_key, None, orig_key)
+        return
     _separation_executor.submit(_process_uploaded_song, song_id, input_audio, model_key)
 
 
 def enqueue_url_song(song_id: str, url: str, model_key: str) -> None:
+    if modal_worker_url() and cloud_storage.is_r2_enabled():
+        _separation_executor.submit(_dispatch_modal_separate, song_id, "url", model_key, url, None)
+        return
     _separation_executor.submit(_process_url_song, song_id, url, model_key)
 
 
@@ -909,7 +1001,12 @@ def _stem_output_path(song_id: str, stem_type: str, semitones: int, engine: str)
 def is_vocals_cached(song_id: str, semitones: int, engine: str = DEFAULT_PITCH_ENGINE) -> bool:
     if engine not in {"signalsmith", "rubberband"}:
         engine = DEFAULT_PITCH_ENGINE
-    return _stem_output_path(song_id, "vocals", semitones, engine).exists()
+    local_p = _stem_output_path(song_id, "vocals", semitones, engine)
+    if local_p.exists():
+        return True
+    if cloud_storage.is_r2_enabled():
+        return cloud_storage.exists(f"library/{song_id}/stems/{local_p.name}")
+    return False
 
 
 def ensure_pitched_mr(
@@ -924,7 +1021,11 @@ def ensure_pitched_mr(
     sdir = song_dir(song_id)
     stems_dir(song_id).mkdir(parents=True, exist_ok=True)
     mr_out = _stem_output_path(song_id, "mr", semitones, engine)
+    r2_out_key = f"library/{song_id}/stems/{mr_out.name}"
     if mr_out.exists():
+        return mr_out
+    if cloud_storage.is_r2_enabled() and cloud_storage.exists(r2_out_key):
+        cloud_storage.ensure_local(r2_out_key, mr_out)
         return mr_out
 
     lock = _get_pitch_lock(song_id, "mr", engine, semitones)
@@ -932,17 +1033,28 @@ def ensure_pitched_mr(
         if mr_out.exists():
             return mr_out
         mr_raw = sdir / "mr_raw.flac"
+        vocals_raw = sdir / "vocals_raw.flac"
+        drums_raw = sdir / "drums_raw.flac"
+        harm_raw = sdir / "harmonic_raw.flac"
+        if cloud_storage.is_r2_enabled():
+            cloud_storage.ensure_local(f"library/{song_id}/mr_raw.flac", mr_raw)
+            cloud_storage.ensure_local(f"library/{song_id}/vocals_raw.flac", vocals_raw)
+            cloud_storage.ensure_local(f"library/{song_id}/drums_raw.flac", drums_raw)
+            cloud_storage.ensure_local(f"library/{song_id}/harmonic_raw.flac", harm_raw)
         if not mr_raw.exists():
             raise FileNotFoundError("분리된 원본 MR 파일이 없습니다.")
 
         if semitones == 0:
-            _encode_de_ducked_mr(mr_raw, sdir / "vocals_raw.flac", mr_out)
+            _encode_de_ducked_mr(mr_raw, vocals_raw, mr_out)
         else:
             _shift_mr_to_m4a(sdir, mr_out, semitones, engine)
 
+        if cloud_storage.is_r2_enabled():
+            cloud_storage.put_file(r2_out_key, mr_out, "audio/mp4")
+
         song = get_song(song_id)
         if song:
-            has_drums = (sdir / "drums_raw.flac").exists() and (sdir / "harmonic_raw.flac").exists()
+            has_drums = drums_raw.exists() and harm_raw.exists()
             updated_pitches = sorted(set(song.cached_pitches + [semitones]))
             update_song(song_id, cached_pitches=updated_pitches, has_drum_stem=has_drums)
 
@@ -961,7 +1073,11 @@ def ensure_pitched_vocals(
     sdir = song_dir(song_id)
     stems_dir(song_id).mkdir(parents=True, exist_ok=True)
     voc_out = _stem_output_path(song_id, "vocals", semitones, engine)
+    r2_out_key = f"library/{song_id}/stems/{voc_out.name}"
     if voc_out.exists():
+        return voc_out
+    if cloud_storage.is_r2_enabled() and cloud_storage.exists(r2_out_key):
+        cloud_storage.ensure_local(r2_out_key, voc_out)
         return voc_out
 
     lock = _get_pitch_lock(song_id, "vocals", engine, semitones)
@@ -969,6 +1085,8 @@ def ensure_pitched_vocals(
         if voc_out.exists():
             return voc_out
         vocals_raw = sdir / "vocals_raw.flac"
+        if cloud_storage.is_r2_enabled():
+            cloud_storage.ensure_local(f"library/{song_id}/vocals_raw.flac", vocals_raw)
         if not vocals_raw.exists():
             raise FileNotFoundError("분리된 원본 보컬 파일이 없습니다.")
 
@@ -976,6 +1094,9 @@ def ensure_pitched_vocals(
             _encode_m4a(vocals_raw, voc_out)
         else:
             _shift_vocals_to_m4a(vocals_raw, voc_out, semitones)
+
+        if cloud_storage.is_r2_enabled():
+            cloud_storage.put_file(r2_out_key, voc_out, "audio/mp4")
 
         return voc_out
 

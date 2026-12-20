@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 <body>
   <div class="app-shell">
@@ -33,6 +33,7 @@
 
       <div class="topbar-actions">
         <span id="deviceBadge" class="pill pill-muted">로컬 엔진</span>
+        <span id="userBadge" class="pill pill-accent hidden"></span>
         <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button" title="세션 잠그기">🔒 잠금</button>
         <button id="networkBtn" class="btn btn-ghost btn-sm" type="button" title="아이폰/안드로이드/PC에서 접속하기">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
@@ -91,7 +92,7 @@
                 <option value="mdx_hq">UVR-MDX HQ + 드럼보존 (~2.5분)</option>
                 <option value="bs_roformer">BS-RoFormer + 드럼보존 (~5분)</option>
               </select>
-              <p class="hint">URL 또는 파일에서 M4 로컬 GPU로 보컬과 리얼 MR을 분리합니다.</p>
+              <p class="hint">URL 또는 파일에서 AI GPU로 보컬과 리얼 MR을 분리합니다.</p>
             </div>
           </details>
         </section>
@@ -99,8 +100,14 @@
         <!-- Song Library -->
         <section class="card library-card">
           <div class="card-header">
-            <h2>보관함</h2>
-            <span id="songCount" class="count-badge">0</span>
+            <div class="library-header-left">
+              <h2>보관함</h2>
+              <span id="songCount" class="count-badge">0</span>
+            </div>
+            <div id="libraryScopeTabs" class="tab-bar tab-bar-compact hidden" role="tablist">
+              <button class="scope-tab active" data-scope="all" type="button" role="tab">전체</button>
+              <button class="scope-tab" data-scope="mine" type="button" role="tab">내 보관함</button>
+            </div>
           </div>
           <div id="songList" class="song-list">
             <div class="empty-state">
@@ -446,12 +453,13 @@
     </div>
   </div>
 
-  <!-- PIN Lock Overlay -->
+  <!-- Auth Overlay (Supports PIN Lock & Invite-Code Account Mode) -->
   <div id="pinLockOverlay" class="pin-lock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pinLockTitle">
+    <!-- Mode 1: Single PIN Lock (./run-remote.sh) -->
     <form id="pinLockForm" class="pin-lock-card">
       <div class="brand-logo pin-lock-logo" aria-hidden="true">🔒</div>
       <h2 id="pinLockTitle">MR Studio 잠금</h2>
-      <p class="pin-lock-desc">외부 접속 보호가 켜져 있습니다.<br/>맥미니 터미널에 표시된 비밀번호(PIN)를 입력해 주세요.</p>
+      <p class="pin-lock-desc">외부 접속 보호가 켜져 있습니다.<br/>터미널에 표시된 비밀번호(PIN)를 입력해 주세요.</p>
       <input
         id="pinInput"
         class="pin-input"
@@ -463,6 +471,34 @@
       <p id="pinErrorText" class="pin-error hidden"></p>
       <button id="pinSubmitBtn" class="btn btn-primary pin-submit-btn" type="submit">입장하기</button>
     </form>
+
+    <!-- Mode 2: Invite-Code Friends Cloud Accounts -->
+    <div id="authAccountCard" class="pin-lock-card auth-card hidden">
+      <div class="brand-logo pin-lock-logo" aria-hidden="true">🎤</div>
+      <h2>MR Studio</h2>
+      <p class="pin-lock-desc">초대받은 친구들과 함께 쓰는 AI 리얼 MR 노래방</p>
+
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab active" data-auth-tab="login" type="button" role="tab">로그인</button>
+        <button class="auth-tab" data-auth-tab="register" type="button" role="tab">초대코드 가입</button>
+      </div>
+
+      <form id="accountLoginForm" class="auth-form">
+        <input id="loginUsername" class="auth-input" type="text" placeholder="아이디" autocomplete="username" required />
+        <input id="loginPassword" class="auth-input" type="password" placeholder="비밀번호" autocomplete="current-password" required />
+        <p id="loginErrorText" class="pin-error hidden"></p>
+        <button id="loginSubmitBtn" class="btn btn-primary pin-submit-btn" type="submit">로그인</button>
+      </form>
+
+      <form id="accountRegisterForm" class="auth-form hidden">
+        <input id="regInviteCode" class="auth-input" type="text" placeholder="초대 코드" autocomplete="off" required />
+        <input id="regUsername" class="auth-input" type="text" placeholder="아이디 (영문/숫자 2~24자)" autocomplete="username" required />
+        <input id="regDisplayName" class="auth-input" type="text" placeholder="닉네임 (예: 민수)" autocomplete="nickname" />
+        <input id="regPassword" class="auth-input" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="new-password" required />
+        <p id="regErrorText" class="pin-error hidden"></p>
+        <button id="registerSubmitBtn" class="btn btn-primary pin-submit-btn" type="submit">가입하고 시작하기</button>
+      </form>
+    </div>
   </div>
 
   <!-- Lyrics Search & Edit Modal -->
@@ -511,6 +547,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="/static/app.js?v=35"></script>
+  <script type="module" src="/static/app.js?v=36"></script>
 </body>
 </html>
