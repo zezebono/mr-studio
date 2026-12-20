@@ -165,6 +165,8 @@ APP_DIR="${APP_DIR}"
 DATA_DIR="\${APP_DIR}/data"
 LOG_FILE="\${DATA_DIR}/server.log"
 PUBLIC_URL_FILE="\${DATA_DIR}/.public_url"
+MODE_FILE="\${DATA_DIR}/.run_mode"
+ENV_FRIENDS_FILE="\${DATA_DIR}/.env.friends"
 PIN_FILE="\${DATA_DIR}/.pin"
 PORT="\${KARAOKE_PORT:-8000}"
 LOCAL_URL="http://localhost:\${PORT}"
@@ -175,13 +177,21 @@ is_server_running() {
   curl -sf --max-time 1 "http://127.0.0.1:\${PORT}/api/auth/status" >/dev/null 2>&1
 }
 
+read_friends_var() {
+  local key="\$1"
+  if [ -f "\${ENV_FRIENDS_FILE}" ]; then
+    grep -E "^\${key}=" "\${ENV_FRIENDS_FILE}" | tail -n 1 | cut -d= -f2- | tr -d '"\r' | xargs
+  fi
+}
+
 stop_server() {
+  pkill -TERM -f "\${APP_DIR}/run-friends.sh" 2>/dev/null || true
   pkill -TERM -f "\${APP_DIR}/run-remote.sh" 2>/dev/null || true
-  pkill -TERM -f "cloudflared tunnel --url http://127.0.0.1:\${PORT}" 2>/dev/null || true
+  pkill -TERM -f "cloudflared tunnel" 2>/dev/null || true
   pkill -TERM -f "uvicorn backend.main:app" 2>/dev/null || true
   sleep 0.6
   pkill -KILL -f "uvicorn backend.main:app" 2>/dev/null || true
-  rm -f "\${PUBLIC_URL_FILE}"
+  rm -f "\${PUBLIC_URL_FILE}" "\${MODE_FILE}"
 }
 
 notify() {
@@ -189,11 +199,34 @@ notify() {
 }
 
 if is_server_running; then
+  RUN_MODE=""
+  [ -f "\${MODE_FILE}" ] && RUN_MODE="\$(cat "\${MODE_FILE}" | tr -d '[:space:]')"
   PUB_URL=""
-  PIN=""
-  if [ -f "\${PUBLIC_URL_FILE}" ] && pgrep -f "cloudflared tunnel --url http://127.0.0.1:\${PORT}" >/dev/null 2>&1; then
+  if [ -f "\${PUBLIC_URL_FILE}" ]; then
     PUB_URL="\$(cat "\${PUBLIC_URL_FILE}" | tr -d '[:space:]')"
+  fi
+
+  if [ "\${RUN_MODE}" = "friends" ]; then
+    INV_CODE="\$(read_friends_var INVITE_CODE)"
+    URL_DISP="\${PUB_URL:-Zero Trust 도메인 연결됨}"
+    CHOICE=\$(osascript -e "set res to display dialog \"MR Studio 친구 초대 서버가 실행 중입니다.\n\n🌐 접속 주소: \${URL_DISP}\n🎟️ 초대코드: \${INV_CODE}\n🏠 로컬 주소: \${LOCAL_URL}\" with title \"MR Studio · 친구 초대 서버\" buttons {\"🛑 서버 종료\", \"📋 초대 복사\", \"🎤 브라우저 열기\"} default button \"🎤 브라우저 열기\"
+      return button returned of res" 2>/dev/null || echo "")
+    case "\${CHOICE}" in
+      "🎤 브라우저 열기") open "\${LOCAL_URL}" ;;
+      "📋 초대 복사")
+        printf "🎤 MR Studio AI 노래방\n주소: %s\n초대코드: %s" "\${URL_DISP}" "\${INV_CODE}" | pbcopy
+        notify "주소와 초대코드를 클립보드에 복사했습니다."
+        ;;
+      "🛑 서버 종료") stop_server; notify "MR Studio 서버를 종료했습니다." ;;
+    esac
+    exit 0
+  fi
+
+  PIN=""
+  if [ -n "\${PUB_URL}" ] && pgrep -f "cloudflared tunnel" >/dev/null 2>&1; then
     [ -f "\${PIN_FILE}" ] && PIN="\$(cat "\${PIN_FILE}" | tr -d '[:space:]')"
+  else
+    PUB_URL=""
   fi
   if [ -n "\${PUB_URL}" ]; then
     CHOICE=\$(osascript -e "set res to display dialog \"MR Studio 외부 접속 서버가 실행 중입니다.\n\n🌐 외부 주소: \${PUB_URL}\n🔑 비밀번호(PIN): \${PIN}\n🏠 로컬 주소: \${LOCAL_URL}\" with title \"MR Studio\" buttons {\"🛑 서버 종료\", \"📋 주소 복사\", \"🎤 브라우저 열기\"} default button \"🎤 브라우저 열기\"
@@ -210,35 +243,46 @@ if is_server_running; then
   exit 0
 fi
 
-MODE=\$(osascript -e 'set res to display dialog "MR Studio AI 노래방 서버를 시작할까요?" with title "MR Studio" buttons {"취소", "🌐 외부 접속 (5G/아이폰)", "🏠 집에서 시작"} default button "🏠 집에서 시작"
+MODE=\$(osascript -e 'set res to display dialog "MR Studio AI 노래방 서버를 어떤 모드로 시작할까요?" with title "MR Studio" buttons {"취소", "🏠 집에서만 (무인증)", "🎤 친구 초대 서버"} default button "🎤 친구 초대 서버"
   return button returned of res' 2>/dev/null || echo "")
 
-if [ "\${MODE}" = "🏠 집에서 시작" ]; then
-  rm -f "\${PUBLIC_URL_FILE}"
+if [ "\${MODE}" = "🏠 집에서만 (무인증)" ]; then
+  rm -f "\${PUBLIC_URL_FILE}" "\${MODE_FILE}"
   cd "\${APP_DIR}" || exit 1
   nohup "\${APP_DIR}/.venv/bin/uvicorn" backend.main:app --host 0.0.0.0 --port "\${PORT}" </dev/null >> "\${LOG_FILE}" 2>&1 &
   for _ in \$(seq 1 32); do is_server_running && break; sleep 0.25; done
   if is_server_running; then open "\${LOCAL_URL}"; notify "MR Studio 로컬 서버를 시작했습니다."; fi
-elif [ "\${MODE}" = "🌐 외부 접속 (5G/아이폰)" ]; then
-  rm -f "\${PUBLIC_URL_FILE}"
+elif [ "\${MODE}" = "🎤 친구 초대 서버" ]; then
+  rm -f "\${PUBLIC_URL_FILE}" "\${MODE_FILE}"
   cd "\${APP_DIR}" || exit 1
-  nohup "\${APP_DIR}/run-remote.sh" </dev/null >> "\${LOG_FILE}" 2>&1 &
+  nohup "\${APP_DIR}/run-friends.sh" </dev/null >> "\${LOG_FILE}" 2>&1 &
   PUB_URL=""
+  HAS_ZT_TOKEN="\$(read_friends_var CLOUDFLARE_TUNNEL_TOKEN)"
   for _ in \$(seq 1 40); do
-    if [ -f "\${PUBLIC_URL_FILE}" ] && is_server_running; then
-      PUB_URL="\$(cat "\${PUBLIC_URL_FILE}" | tr -d '[:space:]')"
-      [ -n "\${PUB_URL}" ] && break
+    if is_server_running; then
+      if [ -f "\${PUBLIC_URL_FILE}" ]; then
+        PUB_URL="\$(cat "\${PUBLIC_URL_FILE}" | tr -d '[:space:]')"
+        [ -n "\${PUB_URL}" ] && break
+      elif [ -n "\${HAS_ZT_TOKEN}" ]; then
+        sleep 2
+        [ -f "\${PUBLIC_URL_FILE}" ] && PUB_URL="\$(cat "\${PUBLIC_URL_FILE}" | tr -d '[:space:]')"
+        break
+      fi
     fi
     sleep 0.5
   done
-  PIN=""
-  [ -f "\${PIN_FILE}" ] && PIN="\$(cat "\${PIN_FILE}" | tr -d '[:space:]')"
-  if [ -n "\${PUB_URL}" ]; then
-    printf "%s" "\${PUB_URL}" | pbcopy
-    ACTION=\$(osascript -e "set res to display dialog \"MR Studio 외부 접속 준비 완료!\n(외부 주소가 클립보드에 자동 복사되었습니다)\n\n🌐 외부 주소:\n\${PUB_URL}\n\n🔑 비밀번호(PIN): \${PIN}\" with title \"MR Studio · 외부 접속\" buttons {\"확인\", \"📋 주소 다시 복사\", \"🎤 브라우저 열기\"} default button \"🎤 브라우저 열기\"
+  INV_CODE="\$(read_friends_var INVITE_CODE)"
+  URL_DISP="\${PUB_URL:-Zero Trust 도메인으로 접속}"
+  if is_server_running; then
+    printf "🎤 MR Studio AI 노래방\n주소: %s\n초대코드: %s" "\${URL_DISP}" "\${INV_CODE}" | pbcopy
+    ACTION=\$(osascript -e "set res to display dialog \"MR Studio 친구 초대 서버 준비 완료!\n(주소와 초대코드가 클립보드에 자동 복사되었습니다)\n\n🌐 접속 주소:\n\${URL_DISP}\n\n🎟️ 초대코드: \${INV_CODE}\" with title \"MR Studio · 친구 초대 서버\" buttons {\"확인\", \"📋 초대 다시 복사\", \"🎤 브라우저 열기\"} default button \"🎤 브라우저 열기\"
       return button returned of res" 2>/dev/null || echo "")
     if [ "\${ACTION}" = "🎤 브라우저 열기" ]; then open "\${LOCAL_URL}"; fi
-    if [ "\${ACTION}" = "📋 주소 다시 복사" ]; then printf "%s" "\${PUB_URL}" | pbcopy; fi
+    if [ "\${ACTION}" = "📋 초대 다시 복사" ]; then
+      printf "🎤 MR Studio AI 노래방\n주소: %s\n초대코드: %s" "\${URL_DISP}" "\${INV_CODE}" | pbcopy
+    fi
+  else
+    osascript -e 'display dialog "서버 시작에 실패했습니다. data/server.log를 확인해 주세요." with title "MR Studio" buttons {"확인"}' >/dev/null 2>&1 || true
   fi
 fi
 LAUNCHER

@@ -77,13 +77,22 @@ uv sync
 ```
 터미널에 표시되는 `https://*.trycloudflare.com` 주소와 6자리 PIN으로 어디서나 안전하게 접속할 수 있습니다. (HTTPS 환경이므로 아이폰 Safari에서도 마이크 모니터링이 정상 작동합니다.)
 
-### 4. macOS 바탕화면 아이콘 만들기 (선택)
-터미널을 매번 열지 않고 더블클릭으로 서버를 켜고 끌 수 있는 `MR Studio.app`을 바탕화면에 생성합니다.
+### 4. 친구 초대 서버 실행 (초대코드 가입 + Cloudflare Zero Trust 고정 터널)
+내 PC(Mac mini 등)에서 친구들에게 초대코드와 고정 HTTPS 주소를 공유해 함께 쓰는 모드입니다.
+```bash
+./run-friends.sh
+# 초대코드 변경:
+./run-friends.sh 새초대코드
+```
+`data/.env.friends`에 `CLOUDFLARE_TUNNEL_TOKEN`과 `PUBLIC_URL`을 설정하면 Cloudflare Zero Trust 고정 주소로 연결됩니다.
+
+### 5. macOS 바탕화면 아이콘 만들기 (선택)
+터미널을 매번 열지 않고 더블클릭으로 **친구 초대 서버** 또는 **로컬 서버**를 켜고 끌 수 있는 `MR Studio.app`을 바탕화면에 생성합니다.
 ```bash
 ./install-desktop-app.sh
 ```
 
-### 5. 친구들과 함께 쓰는 클라우드 웹서비스 배포 (선택)
+### 6. 클라우드 웹서비스 배포 (선택)
 내 PC를 켜두지 않고 친구들에게 URL과 초대코드만 공유해 24시간 사용할 수 있습니다.
 - **최저비용 하이브리드 구성**: Cloudflare R2 (무료 10GB · 트래픽 \$0) + Modal Serverless GPU (월 \$30 무료 크레딧) + Render / Google Cloud Run
 - 자세한 단계별 배포 방법은 **[cloud/DEPLOY.md](cloud/DEPLOY.md)** 를 참고하세요.
@@ -117,6 +126,7 @@ uv sync
 ├── requirements-web.txt     # 경량 웹 서버 전용 의존성
 ├── run.sh                   # 로컬 실행 스크립트
 ├── run-remote.sh            # 외부 HTTPS(Cloudflare Tunnel + PIN + caffeinate) 실행 스크립트
+├── run-friends.sh           # 친구 초대 서버(초대코드 계정 + Zero Trust 고정 터널) 실행 스크립트
 ├── install-desktop-app.sh   # macOS 바탕화면 .app 런처 생성기
 └── pyproject.toml           # Python 의존성 정의 (uv)
 ```
