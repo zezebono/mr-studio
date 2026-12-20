@@ -1,0 +1,27 @@
+[project]
+name = "ai-karaoke"
+version = "0.1.0"
+description = "Personal AI Studio Karaoke web app powered by Apple Silicon M4"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.12",
+    "pydantic>=2.9.0",
+    "audio-separator[cpu]>=0.24.0",
+    "audioread>=3.0.1",
+    "torch>=2.4.0",
+    "torchaudio>=2.4.0",
+    "mutagen>=1.47.0",
+    "yt-dlp[default,curl-cffi]>=2026.1.1",
+    "shazamio>=0.7.0",
+    "pykakasi>=2.3.0",
+    "pypinyin>=0.55.0",
+    "opencc-python-reimplemented>=0.1.7",
+    "python-stretch>=0.3.0",
+    "stable-ts>=2.17.0",
+    "faster-whisper>=1.1.0",
+]
+
+[tool.uv]
+python-preference = "only-managed"

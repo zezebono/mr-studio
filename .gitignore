@@ -1,0 +1,25 @@
+# Virtual environments & Python caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Personal data, secrets, audio library, AI models, room logs
+data/
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.log
+
+# Local OS / IDE / macOS generated app bundle
+.DS_Store
+.env
+.env.*
+MR Studio.app/
+.vscode/
+.idea/

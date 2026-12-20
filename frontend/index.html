@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#07090f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MR Studio · AI 노래방</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimal Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+            <path d="M5 10a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="17" x2="12" y2="22"></line>
+            <line x1="8" y1="22" x2="16" y2="22"></line>
+          </svg>
+        </div>
+        <div>
+          <h1>MR Studio</h1>
+          <span class="subtitle">AI Real MR Karaoke</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="deviceBadge" class="pill pill-muted">로컬 엔진</span>
+        <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button" title="세션 잠그기">🔒 잠금</button>
+        <button id="networkBtn" class="btn btn-ghost btn-sm" type="button" title="아이폰/안드로이드/PC에서 접속하기">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
+            <rect x="5" y="2" width="14" height="20" rx="2"></rect>
+            <line x1="12" y1="18" x2="12.01" y2="18"></line>
+          </svg>
+          <span>다른 기기</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-column Layout -->
+    <main class="workspace">
+      <!-- Left Column: Add Song + Library -->
+      <aside class="sidebar">
+        <!-- Add Song Card -->
+        <section class="card add-card">
+          <div class="card-header">
+            <h2>새 곡 추가</h2>
+            <div class="tab-bar tab-bar-compact" role="tablist">
+              <button class="tab-btn active" data-tab="url" type="button" role="tab">URL</button>
+              <button class="tab-btn" data-tab="upload" type="button" role="tab">파일</button>
+            </div>
+          </div>
+
+          <!-- URL Import Panel -->
+          <form id="urlForm" class="tab-panel active" data-panel="url">
+            <div class="input-group">
+              <input
+                id="urlInput"
+                type="url"
+                placeholder="YouTube / SoundCloud URL 붙여넣기"
+                required
+                autocomplete="off"
+              />
+              <button id="urlSubmitBtn" class="btn btn-primary" type="submit">추출</button>
+            </div>
+          </form>
+
+          <!-- File Upload Panel -->
+          <div id="uploadPanel" class="tab-panel" data-panel="upload">
+            <label id="dropZone" class="drop-zone" for="fileInput">
+              <input id="fileInput" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" hidden />
+              <div class="drop-icon">🎵</div>
+              <div class="drop-title">오디오 파일 선택 또는 드래그</div>
+              <div class="drop-sub">MP3 · WAV · FLAC · M4A</div>
+            </label>
+          </div>
+
+          <!-- Collapsible AI Separation Model Option -->
+          <details class="subtle-disclosure">
+            <summary>⚙️ 분리 모델 설정</summary>
+            <div class="disclosure-body">
+              <select id="modelSelect" class="engine-select" aria-label="AI 분리 모델 선택">
+                <option value="htdemucs" selected>Demucs v4 + 드럼보존 (~45초 · 추천)</option>
+                <option value="mdx_hq">UVR-MDX HQ + 드럼보존 (~2.5분)</option>
+                <option value="bs_roformer">BS-RoFormer + 드럼보존 (~5분)</option>
+              </select>
+              <p class="hint">URL 또는 파일에서 M4 로컬 GPU로 보컬과 리얼 MR을 분리합니다.</p>
+            </div>
+          </details>
+        </section>
+
+        <!-- Song Library -->
+        <section class="card library-card">
+          <div class="card-header">
+            <h2>보관함</h2>
+            <span id="songCount" class="count-badge">0</span>
+          </div>
+          <div id="songList" class="song-list">
+            <div class="empty-state">
+              <p>아직 추가된 곡이 없습니다.</p>
+              <span>위에서 URL을 넣거나 파일을 올려 첫 리얼 MR을 만들어 보세요.</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Right Column: Karaoke Player Stage -->
+      <section class="stage">
+        <div id="playerEmpty" class="card stage-empty">
+          <div class="stage-empty-glow"></div>
+          <div class="stage-empty-icon">🎤</div>
+          <h2>노래할 곡을 선택해 주세요</h2>
+          <p>리얼 MR을 원하는 키로 자유롭게 조절하고,<br/>가사와 마이크 이펙터로 바로 노래할 수 있습니다.</p>
+        </div>
+
+        <div id="playerActive" class="card player-card hidden">
+          <!-- Track Header -->
+          <div class="player-header">
+            <div class="cover-wrap">
+              <img id="playerCover" class="cover-img hidden" alt="앨범 커버" />
+              <div id="playerCoverFallback" class="cover-fallback">🎵</div>
+            </div>
+            <div class="track-meta">
+              <h2 id="playerTitle" class="track-title">곡 제목</h2>
+              <div class="track-sub-row">
+                <p id="playerArtist" class="track-artist">아티스트</p>
+                <span class="meta-dot">·</span>
+                <span id="playerPitchStatus" class="pill pill-cyan pill-sm">원키 (0)</span>
+                <span id="playerModelBadge" class="pill pill-muted pill-sm">Demucs</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Slim Ambient Visualizer -->
+          <div class="visualizer-box">
+            <canvas id="visualizerCanvas" width="720" height="44"></canvas>
+            <div id="audioLoadingOverlay" class="loading-overlay hidden">
+              <div class="spinner"></div>
+              <span id="audioLoadingText">오디오 불러오는 중...</span>
+            </div>
+          </div>
+
+          <!-- Hero Synced Karaoke Lyrics Box -->
+          <div class="lyrics-box">
+            <div class="lyrics-toolbar">
+              <div class="lyrics-toolbar-left">
+                <span id="lyricsBadge" class="pill pill-muted pill-sm">가사 없음</span>
+                <span id="lyricsMatchMeta" class="lyrics-match-meta hidden"></span>
+              </div>
+              <div class="lyrics-toolbar-right">
+                <button id="lyricsSizeBtn" class="btn btn-ghost btn-xs" type="button" title="가사 글자 크기 전환">🔤 가사: 크게</button>
+                <button id="lyricsModeBtn" class="btn btn-ghost btn-xs hidden" type="button" title="전체 가사 / 노래방 2줄 뷰 전환">📺 노래방 뷰</button>
+                <button id="lyricsReadingBtn" class="btn btn-ghost btn-xs hidden" type="button" title="일본어/중국어 발음 표기 전환">발음</button>
+                <button id="lyricsAdvBtn" class="btn btn-gear btn-xs" type="button" aria-expanded="false" title="싱크 미세조정 · AI 보컬 정렬 · 가사 검색/편집">⚙️</button>
+              </div>
+            </div>
+
+            <!-- Collapsible Lyrics Advanced Drawer -->
+            <div id="lyricsAdvDrawer" class="adv-drawer hidden">
+              <div id="lyricsOffsetControls" class="offset-controls hidden" title="가사 싱크 미세조정">
+                <span class="drawer-label">싱크</span>
+                <button class="btn btn-offset" data-offset-delta="-0.5" type="button">-0.5s</button>
+                <button class="btn btn-offset" data-offset-delta="-0.1" type="button">-0.1</button>
+                <button id="lyricsOffsetReset" class="btn btn-offset-val" type="button" title="싱크 초기화">0.0s</button>
+                <button class="btn btn-offset" data-offset-delta="0.1" type="button">+0.1</button>
+                <button class="btn btn-offset" data-offset-delta="0.5" type="button">+0.5s</button>
+              </div>
+              <div class="drawer-actions">
+                <button id="lyricsAlignBtn" class="btn btn-ghost btn-xs hidden" type="button" title="실제 보컬 음성에 가사를 AI로 정밀 정렬">🎯 AI 보컬 싱크</button>
+                <button id="lyricsReidentifyBtn" class="btn btn-ghost btn-xs" type="button" title="오디오 핑거프린트로 곡 재인식">🎧 오디오 인식</button>
+                <button id="lyricsEditBtn" class="btn btn-ghost btn-xs" type="button">🔍 가사 검색/편집</button>
+              </div>
+            </div>
+
+            <div class="karaoke-countdown-slot" aria-live="polite">
+              <div id="karaokeCountdown" class="karaoke-countdown">
+                <span id="countdownLabel" class="countdown-label">전주</span>
+                <div class="countdown-dots">
+                  <span class="cd-dot" data-cd="4"></span>
+                  <span class="cd-dot" data-cd="3"></span>
+                  <span class="cd-dot" data-cd="2"></span>
+                  <span class="cd-dot" data-cd="1"></span>
+                </div>
+                <span id="countdownNextPreview" class="countdown-preview"></span>
+              </div>
+            </div>
+
+            <div id="lyricsViewport" class="lyrics-viewport">
+              <div class="lyrics-empty">
+                <p>가사를 불러오는 중...</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Clean Timeline & Transport -->
+          <div class="transport-section">
+            <div class="seek-row">
+              <span id="currentTime" class="time-label">0:00</span>
+              <div class="seek-bar-wrap">
+                <div id="loopRegion" class="loop-region hidden"></div>
+                <input id="seekSlider" class="seek-slider" type="range" min="0" max="100" step="0.1" value="0" />
+              </div>
+              <span id="totalTime" class="time-label">0:00</span>
+            </div>
+
+            <div class="transport-buttons">
+              <button id="loopBtn" class="btn btn-chip" type="button" title="구간 반복 (A-B Loop)">A-B</button>
+              <button id="back10Btn" class="btn btn-icon" type="button" title="10초 뒤로">-10s</button>
+              <button id="playPauseBtn" class="btn btn-play" type="button" aria-label="재생 또는 일시정지">
+                <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor" width="26" height="26">
+                  <polygon points="6,4 20,12 6,20"></polygon>
+                </svg>
+                <svg id="pauseIcon" class="hidden" viewBox="0 0 24 24" fill="currentColor" width="26" height="26">
+                  <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                  <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                </svg>
+              </button>
+              <button id="fwd10Btn" class="btn btn-icon" type="button" title="10초 앞으로">+10s</button>
+              <button id="restartBtn" class="btn btn-chip" type="button" title="처음부터 다시">처음</button>
+            </div>
+          </div>
+
+          <!-- Streamlined Controls Grid: Pitch + Dual Mixer -->
+          <div class="controls-grid">
+            <!-- Key / Pitch Panel -->
+            <div class="control-box">
+              <div class="control-head">
+                <div class="control-title-inline">
+                  <h3>키 조절</h3>
+                  <span id="pitchBigReadout" class="pitch-readout">원키</span>
+                </div>
+                <button id="pitchAdvBtn" class="btn btn-gear btn-xs" type="button" aria-expanded="false" title="피치 엔진 · 드럼 보존 설정">⚙️</button>
+              </div>
+
+              <div class="pitch-stepper">
+                <button id="pitchDownBtn" class="btn btn-step" type="button">− 1키</button>
+                <button id="pitchResetBtn" class="btn btn-reset" type="button">원키</button>
+                <button id="pitchUpBtn" class="btn btn-step" type="button">+ 1키</button>
+              </div>
+
+              <div id="pitchPills" class="pitch-pills" aria-label="반음 빠른 선택"></div>
+
+              <!-- Collapsible Pitch Advanced Settings -->
+              <div id="pitchAdvDrawer" class="adv-drawer adv-drawer-col hidden">
+                <span id="pitchEngineSub" class="control-sub">Signalsmith Stretch · 드럼 원음 보존</span>
+                <div class="pitch-engine-bar">
+                  <select id="pitchEngineSelect" class="engine-select" aria-label="피치 엔진 선택">
+                    <option value="signalsmith" selected>Signalsmith Stretch (맑은 음색 · 초고속)</option>
+                    <option value="rubberband">Rubber Band R2 Clean (포먼트 제거)</option>
+                  </select>
+                  <span id="drumPreserveBadge" class="pill pill-success pill-sm hidden">🥁 드럼 보존</span>
+                  <button id="extractDrumsBtn" class="btn btn-ghost btn-xs hidden" type="button">🥁 드럼 분리 (~45초)</button>
+                </div>
+                <p class="pitch-note"><span class="cache-dot"></span> 표시된 키는 캐시되어 즉시 전환됩니다.</p>
+              </div>
+            </div>
+
+            <!-- Stem Mixer Panel -->
+            <div class="control-box">
+              <div class="control-head">
+                <h3>믹서</h3>
+                <button id="mixerAdvBtn" class="btn btn-gear btn-xs" type="button" aria-expanded="false" title="MR 볼륨 안정화 설정">⚙️</button>
+              </div>
+
+              <!-- Guide Vocal Volume -->
+              <div class="mixer-row">
+                <div class="mixer-label-row">
+                  <label for="vocalSlider">가이드 보컬</label>
+                  <span id="vocalValue" class="mixer-val">0%</span>
+                </div>
+                <input id="vocalSlider" class="range-slider vocal-slider" type="range" min="0" max="100" value="0" />
+                <div class="preset-row">
+                  <button class="btn btn-mini" data-vocal="0" type="button">MR</button>
+                  <button class="btn btn-mini" data-vocal="25" type="button">가이드</button>
+                  <button class="btn btn-mini" data-vocal="100" type="button">원곡</button>
+                </div>
+              </div>
+
+              <!-- MR Volume -->
+              <div class="mixer-row">
+                <div class="mixer-label-row">
+                  <label for="mrSlider">MR 반주</label>
+                  <span id="mrValue" class="mixer-val">100%</span>
+                </div>
+                <input id="mrSlider" class="range-slider mr-slider" type="range" min="0" max="130" value="100" />
+              </div>
+
+              <!-- Collapsible Mixer Advanced Settings -->
+              <div id="mixerAdvDrawer" class="adv-drawer hidden">
+                <button id="mrLevelerBtn" class="btn btn-mini" type="button" title="보컬 제거 시 반주 볼륨이 출렁이는 현상을 평탄화합니다">🎚️ 볼륨 안정화 ON</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sleek Microphone Console (Essentials Visible + Pro Drawer Hidden) -->
+          <div class="control-box mic-console">
+            <div class="mic-header">
+              <div class="mic-title-row">
+                <h3>🎙️ 마이크</h3>
+                <span id="micStatusPill" class="pill pill-muted pill-sm">OFF</span>
+                <span id="micGateLed" class="gate-led" title="마이크 입력 상태">대기</span>
+                <button id="micAfsResetBtn" class="afs-chip hidden" type="button" title="클릭하면 이 기기의 방 하울링 프로파일을 초기화합니다">🛡️ 감시중</button>
+              </div>
+              <div class="mic-header-actions">
+                <button id="micAdvBtn" class="btn btn-gear btn-sm" type="button" aria-expanded="false" title="마이크 장치 · 하울링 측정 · 세부 노브 · 음질 진단">⚙️ 상세</button>
+                <button id="micToggleBtn" class="btn btn-primary btn-mic-toggle" type="button">🎤 마이크 켜기</button>
+              </div>
+            </div>
+
+            <!-- Slim Input Meter -->
+            <div class="mic-meter-wrap" title="실시간 마이크 입력 레벨">
+              <span class="mic-meter-label">MIC</span>
+              <div class="mic-meter-track">
+                <div id="micMeterFill" class="mic-meter-fill"></div>
+              </div>
+            </div>
+
+            <!-- 3 Essential Rotary Knobs (Always Accessible) -->
+            <div class="knob-grid knob-grid-3">
+              <div class="knob-item" data-knob="micGain" data-min="0" data-max="300" data-default="120" data-unit="%">
+                <div class="knob-control" role="slider" tabindex="0" aria-label="마이크 볼륨" aria-valuemin="0" aria-valuemax="300" aria-valuenow="120">
+                  <svg class="knob-svg" viewBox="0 0 100 100">
+                    <path class="knob-track" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                    <path class="knob-arc" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                  </svg>
+                  <div class="knob-dial"><span class="knob-pointer"></span></div>
+                </div>
+                <div class="knob-label">마이크 볼륨</div>
+                <div id="knobValMicGain" class="knob-value">120%</div>
+              </div>
+
+              <div class="knob-item" data-knob="reverb" data-min="0" data-max="100" data-default="24" data-unit="%">
+                <div class="knob-control" role="slider" tabindex="0" aria-label="리버브" aria-valuemin="0" aria-valuemax="100" aria-valuenow="24">
+                  <svg class="knob-svg" viewBox="0 0 100 100">
+                    <path class="knob-track" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                    <path class="knob-arc" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                  </svg>
+                  <div class="knob-dial"><span class="knob-pointer"></span></div>
+                </div>
+                <div class="knob-label">리버브</div>
+                <div id="knobValReverb" class="knob-value">24%</div>
+              </div>
+
+              <div class="knob-item" data-knob="echo" data-min="0" data-max="100" data-default="0" data-unit="%">
+                <div class="knob-control" role="slider" tabindex="0" aria-label="에코" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <svg class="knob-svg" viewBox="0 0 100 100">
+                    <path class="knob-track" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                    <path class="knob-arc" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                  </svg>
+                  <div class="knob-dial"><span class="knob-pointer"></span></div>
+                </div>
+                <div class="knob-label">에코</div>
+                <div id="knobValEcho" class="knob-value">0%</div>
+              </div>
+            </div>
+
+            <!-- Collapsible Pro Mic Settings Drawer -->
+            <div id="micAdvDrawer" class="adv-drawer adv-drawer-col hidden">
+              <!-- Device + Latency -->
+              <div class="drawer-row">
+                <select id="micDeviceSelect" class="engine-select mic-device-select" aria-label="마이크 입력 장치 선택">
+                  <option value="default">시스템 기본 마이크</option>
+                </select>
+                <span id="micLatencyPill" class="pill pill-muted pill-sm hidden">지연 --ms</span>
+              </div>
+
+              <!-- Fine-Tune Knobs (Noise Gate & Presence) -->
+              <div class="knob-grid knob-grid-2">
+                <div class="knob-item" data-knob="gate" data-min="0" data-max="100" data-default="25" data-unit="%">
+                  <div class="knob-control knob-sm" role="slider" tabindex="0" aria-label="잡음 차단 게이트" aria-valuemin="0" aria-valuemax="100" aria-valuenow="25">
+                    <svg class="knob-svg" viewBox="0 0 100 100">
+                      <path class="knob-track" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                      <path class="knob-arc" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                    </svg>
+                    <div class="knob-dial"><span class="knob-pointer"></span></div>
+                  </div>
+                  <div class="knob-label">잡음 차단</div>
+                  <div id="knobValGate" class="knob-value">25%</div>
+                </div>
+
+                <div class="knob-item" data-knob="presence" data-min="-6" data-max="6" data-default="4" data-unit="dB">
+                  <div class="knob-control knob-sm" role="slider" tabindex="0" aria-label="보컬 선명도" aria-valuemin="-6" aria-valuemax="6" aria-valuenow="4">
+                    <svg class="knob-svg" viewBox="0 0 100 100">
+                      <path class="knob-track" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                      <path class="knob-arc" d="M 21.7 78.3 A 40 40 0 1 1 78.3 78.3" />
+                    </svg>
+                    <div class="knob-dial"><span class="knob-pointer"></span></div>
+                  </div>
+                  <div class="knob-label">보컬 선명도</div>
+                  <div id="knobValPresence" class="knob-value">+4 dB</div>
+                </div>
+              </div>
+
+              <!-- Presets -->
+              <div class="drawer-section">
+                <span class="drawer-label">프리셋</span>
+                <div class="mic-presets">
+                  <button class="btn btn-mini" data-mic-preset="karaoke" type="button">🎤 노래방</button>
+                  <button class="btn btn-mini" data-mic-preset="speaker" type="button">🔊 스피커 안전</button>
+                  <button class="btn btn-mini" data-mic-preset="hall" type="button">🏛️ 콘서트 홀</button>
+                  <button class="btn btn-mini" data-mic-preset="dry" type="button">🎙️ 드라이</button>
+                </div>
+              </div>
+
+              <!-- Acoustic & Diagnostic Tools -->
+              <div class="drawer-section">
+                <span class="drawer-label">하울링 · 오디오 도구</span>
+                <div class="drawer-actions">
+                  <button id="micAfsBtn" class="btn btn-mini active" type="button" title="하울링 주파수만 실시간 정밀 차단">🛡️ 하울링 킬러 ON</button>
+                  <button id="micAfsCalBtn" class="btn btn-mini" type="button" title="3초간 이 기기 전용 방 하울링 프로파일 측정">🎯 방 측정 (3초)</button>
+                  <button id="micWetOnlyBtn" class="btn btn-mini" type="button" title="원음 출력 없이 리버브·에코만 출력">겹침 방지 OFF</button>
+                  <button id="micNsBtn" class="btn btn-mini" type="button" title="통화용 잡음 억제 (노래 시 OFF 권장)">통화 잡음필터 OFF</button>
+                  <button id="micAecBtn" class="btn btn-mini" type="button" title="통화용 에코 제거 (노래 시 OFF 권장)">통화 에코제거 OFF</button>
+                  <button id="micDiagBtn" class="btn btn-mini" type="button" title="5초 원음/출력음 정밀 진단 캡처">🔬 음질 진단 (5초)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Network / Remote Access Modal -->
+  <div id="networkModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="networkModalTitle">
+    <div class="modal-backdrop" id="networkBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="networkModalTitle">아이폰 · 안드로이드 · PC에서 접속하기</h3>
+        <button id="networkCloseBtn" class="btn btn-icon-sm" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="modal-desc">
+        외부 접속 모드(<code>./run-remote.sh</code>) 실행 시 표시되는 <strong>HTTPS 주소</strong>로 어디서나 접속할 수 있습니다.
+      </p>
+      <div id="networkUrlList" class="url-list"></div>
+      <div class="modal-tip">
+        <strong>💡 팁:</strong> 아이폰(Safari)이나 안드로이드(Chrome)에서 <em>홈 화면에 추가</em>를 누르면 전체 화면 앱처럼 쓸 수 있습니다.
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Lock Overlay -->
+  <div id="pinLockOverlay" class="pin-lock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pinLockTitle">
+    <form id="pinLockForm" class="pin-lock-card">
+      <div class="brand-logo pin-lock-logo" aria-hidden="true">🔒</div>
+      <h2 id="pinLockTitle">MR Studio 잠금</h2>
+      <p class="pin-lock-desc">외부 접속 보호가 켜져 있습니다.<br/>맥미니 터미널에 표시된 비밀번호(PIN)를 입력해 주세요.</p>
+      <input
+        id="pinInput"
+        class="pin-input"
+        type="password"
+        placeholder="비밀번호(PIN) 입력"
+        autocomplete="current-password"
+        required
+      />
+      <p id="pinErrorText" class="pin-error hidden"></p>
+      <button id="pinSubmitBtn" class="btn btn-primary pin-submit-btn" type="submit">입장하기</button>
+    </form>
+  </div>
+
+  <!-- Lyrics Search & Edit Modal -->
+  <div id="lyricsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lyricsModalTitle">
+    <div class="modal-backdrop" id="lyricsBackdrop"></div>
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h3 id="lyricsModalTitle">가사 검색 · 직접 입력</h3>
+        <button id="lyricsCloseBtn" class="btn btn-icon-sm" type="button" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="tab-bar" role="tablist">
+        <button class="lyrics-tab-btn active" data-ltab="search" type="button" role="tab">통합 가사 검색</button>
+        <button class="lyrics-tab-btn" data-ltab="manual" type="button" role="tab">직접 입력 (.lrc / 텍스트)</button>
+      </div>
+
+      <!-- Search Tab -->
+      <div class="lyrics-tab-panel active" data-lpanel="search">
+        <form id="lyricsSearchForm" class="input-group">
+          <input id="lyricsSearchInput" type="text" placeholder="곡명 또는 아티스트 (예: 패닉 눈 녹듯, YOASOBI)" autocomplete="off" />
+          <button id="lyricsSearchBtn" class="btn btn-primary" type="submit">검색</button>
+        </form>
+        <div id="lyricsSearchResults" class="lyrics-results">
+          <p class="hint">LRCLIB · NetEase · Kugou · Genie · Genius 5개 DB를 동시에 검색합니다.</p>
+        </div>
+        <div class="modal-footer">
+          <a id="lyricsWebSearchLink" class="btn btn-ghost btn-xs" href="#" target="_blank" rel="noopener noreferrer">🌐 웹에서 가사 검색</a>
+        </div>
+      </div>
+
+      <!-- Manual Edit Tab -->
+      <div class="lyrics-tab-panel" data-lpanel="manual">
+        <textarea
+          id="lyricsManualInput"
+          class="lyrics-textarea"
+          rows="11"
+          placeholder="[00:12.50] 이 밤 그날의 반딧불을&#10;[00:18.20] 당신의 창 가까이 보낼게요"
+        ></textarea>
+        <div class="modal-footer">
+          <button id="lyricsManualSaveBtn" class="btn btn-primary" type="button">가사 저장</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script type="module" src="/static/app.js?v=35"></script>
+</body>
+</html>

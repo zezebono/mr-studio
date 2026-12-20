@@ -1,0 +1,17 @@
+{
+  "name": "MR Studio · AI 노래방",
+  "short_name": "MR Studio",
+  "description": "Mac mini M4 기반 개인용 AI 리얼 MR & 키 조절 노래방",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b12",
+  "theme_color": "#090b12",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
