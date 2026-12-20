@@ -17,8 +17,6 @@ Deploy:
     modal deploy cloud/modal_worker.py
 """
 
-from __future__ import annotations
-
 import hmac
 import logging
 import os
@@ -201,23 +199,9 @@ def run_align_job(song_id: str) -> dict:
 @modal.asgi_app()
 def web_api():
     """Lightweight HTTP gateway called by the Cloud Run / Render web server."""
-    from fastapi import FastAPI, Header, HTTPException
-    from pydantic import BaseModel
+    from fastapi import FastAPI, HTTPException, Request
 
     gateway = FastAPI(title="MR Studio Modal GPU Gateway")
-
-    class SeparateRequest(BaseModel):
-        song_id: str
-        source_type: str = "upload"
-        model_key: str = "htdemucs"
-        source_url: Optional[str] = None
-        orig_r2_key: Optional[str] = None
-        callback_url: str = ""
-        worker_secret: str = ""
-
-    class AlignRequest(BaseModel):
-        song_id: str
-        worker_secret: str = ""
 
     def _check_secret(header_secret: Optional[str], body_secret: str) -> None:
         expected = os.environ.get("WORKER_SECRET", "").strip()
@@ -232,21 +216,27 @@ def web_api():
         return {"ok": True, "service": APP_NAME}
 
     @gateway.post("/separate", status_code=202)
-    def separate(req: SeparateRequest, x_worker_secret: Optional[str] = Header(default=None)):
-        _check_secret(x_worker_secret, req.worker_secret)
+    async def separate(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict) or not body.get("song_id"):
+            raise HTTPException(status_code=400, detail="song_id is required")
+        _check_secret(request.headers.get("x-worker-secret"), str(body.get("worker_secret") or ""))
         call = run_separation_job.spawn(
-            song_id=req.song_id,
-            source_type=req.source_type,
-            model_key=req.model_key,
-            source_url=req.source_url,
-            orig_r2_key=req.orig_r2_key,
-            callback_url=req.callback_url,
+            song_id=str(body["song_id"]),
+            source_type=str(body.get("source_type") or "upload"),
+            model_key=str(body.get("model_key") or "htdemucs"),
+            source_url=body.get("source_url"),
+            orig_r2_key=body.get("orig_r2_key"),
+            callback_url=str(body.get("callback_url") or ""),
         )
-        return {"ok": True, "call_id": call.object_id, "song_id": req.song_id}
+        return {"ok": True, "call_id": call.object_id, "song_id": str(body["song_id"])}
 
     @gateway.post("/align-lyrics")
-    def align_lyrics(req: AlignRequest, x_worker_secret: Optional[str] = Header(default=None)):
-        _check_secret(x_worker_secret, req.worker_secret)
-        return run_align_job.remote(req.song_id)
+    async def align_lyrics(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict) or not body.get("song_id"):
+            raise HTTPException(status_code=400, detail="song_id is required")
+        _check_secret(request.headers.get("x-worker-secret"), str(body.get("worker_secret") or ""))
+        return run_align_job.remote(str(body["song_id"]))
 
     return gateway
