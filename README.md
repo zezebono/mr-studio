@@ -117,4 +117,6 @@ uv sync
 
 ## 📄 License
 
-[MIT License](LICENSE)
+[PolyForm Noncommercial License 1.0.0](LICENSE) — **개인 · 비상업적 용도(Noncommercial Use Only)**로만 무료 사용, 수정, 재배포할 수 있습니다. 상업적 이용은 별도 허가가 필요합니다.
+
+Required Notice: Copyright (c) 2026 zezebono (https://github.com/zezebono/mr-studio)
